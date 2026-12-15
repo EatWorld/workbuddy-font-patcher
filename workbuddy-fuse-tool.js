@@ -43,18 +43,80 @@ function ask(q) {
   return new Promise(r => rl.question(q, a => { rl.close(); r(a); }));
 }
 
-// ---------- 定位 WorkBuddy.exe ----------
+// ---------- 定位 WorkBuddy 主程序（优先新版 versions/<ver>/WorkBuddy-app.exe）----------
+function compareSemver(a, b) {
+  const pa = String(a).split(/[^0-9]+/).filter(Boolean).map(Number);
+  const pb = String(b).split(/[^0-9]+/).filter(Boolean).map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0, db = pb[i] || 0;
+    if (da !== db) return db - da;
+  }
+  return String(b).localeCompare(String(a));
+}
+
+function findVersionedExe(installRoot) {
+  const versionsDir = path.join(installRoot, 'versions');
+  if (!fs.existsSync(versionsDir)) return null;
+  const exeNames = ['WorkBuddy-app.exe', 'CodeBuddy-app.exe', 'WorkBuddy.exe', 'CodeBuddy.exe'];
+
+  const actFile = path.join(installRoot, 'activation.record');
+  if (fs.existsSync(actFile)) {
+    try {
+      const lines = fs.readFileSync(actFile, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      for (const line of lines) {
+        if (/^\d+\.\d+\.\d+/.test(line)) {
+          for (const en of exeNames) {
+            const p = path.join(versionsDir, line, en);
+            if (fs.existsSync(p)) return p;
+          }
+        }
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  try {
+    const dirs = fs.readdirSync(versionsDir, { withFileTypes: true })
+      .filter(d => d.isDirectory())
+      .map(d => d.name)
+      .sort(compareSemver);
+    for (const d of dirs) {
+      for (const en of exeNames) {
+        const p = path.join(versionsDir, d, en);
+        if (fs.existsSync(p)) return p;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
 function findExe() {
   const home = process.env.USERPROFILE || process.env.HOME || '';
-  const cands = [];
-  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
-    cands.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'WorkBuddy', 'WorkBuddy.exe'));
-    cands.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Tencent CodeBuddy', 'CodeBuddy.exe'));
+  if (process.platform === 'win32') {
+    const roots = [];
+    if (process.env.LOCALAPPDATA) {
+      roots.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'WorkBuddy'));
+      roots.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Tencent CodeBuddy'));
+    }
+    roots.push(path.join(home, 'AppData', 'Local', 'Programs', 'WorkBuddy'));
+    roots.push(path.join(home, 'AppData', 'Local', 'Programs', 'Tencent CodeBuddy'));
+    for (const root of roots) {
+      if (!fs.existsSync(root)) continue;
+      const vExe = findVersionedExe(root);
+      if (vExe) return vExe;
+      for (const en of ['WorkBuddy-app.exe', 'WorkBuddy.exe', 'CodeBuddy.exe']) {
+        const p = path.join(root, en);
+        if (fs.existsSync(p)) return p;
+      }
+    }
+    return null;
   }
-  cands.push(path.join(home, 'AppData', 'Local', 'Programs', 'WorkBuddy', 'WorkBuddy.exe'));
+  const cands = [];
   if (process.platform === 'darwin') {
     cands.push('/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy');
     cands.push(path.join(home, 'Applications', 'WorkBuddy.app/Contents/MacOS/WorkBuddy'));
+  } else {
+    cands.push('/opt/WorkBuddy/workbuddy', '/opt/workbuddy/workbuddy');
   }
   for (const c of cands) if (fs.existsSync(c)) return c;
   return null;

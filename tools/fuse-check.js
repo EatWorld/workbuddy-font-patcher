@@ -31,23 +31,76 @@ const FUSE_NAMES = [
   'GrantFileProtocolExtraPrivileges',
 ];
 
-// ---------- 自动探测可执行文件 ----------
+// ---------- 自动探测可执行文件（兼容新版 versions/<ver>/WorkBuddy-app.exe）----------
+function compareSemver(a, b) {
+  const pa = String(a).split(/[^0-9]+/).filter(Boolean).map(Number);
+  const pb = String(b).split(/[^0-9]+/).filter(Boolean).map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0, db = pb[i] || 0;
+    if (da !== db) return db - da;
+  }
+  return String(b).localeCompare(String(a));
+}
+
+function findVersionedExe(installRoot) {
+  const versionsDir = path.join(installRoot, 'versions');
+  if (!fs.existsSync(versionsDir)) return null;
+  const exeNames = ['WorkBuddy-app.exe', 'CodeBuddy-app.exe', 'WorkBuddy.exe', 'CodeBuddy.exe'];
+  const actFile = path.join(installRoot, 'activation.record');
+  if (fs.existsSync(actFile)) {
+    try {
+      const lines = fs.readFileSync(actFile, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      for (const line of lines) {
+        if (/^\d+\.\d+\.\d+/.test(line)) {
+          for (const en of exeNames) {
+            const p = path.join(versionsDir, line, en);
+            if (fs.existsSync(p)) return p;
+          }
+        }
+      }
+    } catch (e) { /* ignore */ }
+  }
+  try {
+    const dirs = fs.readdirSync(versionsDir, { withFileTypes: true })
+      .filter(d => d.isDirectory()).map(d => d.name).sort(compareSemver);
+    for (const d of dirs) {
+      for (const en of exeNames) {
+        const p = path.join(versionsDir, d, en);
+        if (fs.existsSync(p)) return p;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
 function findExe() {
-  const c = [];
   const home = os.homedir();
   if (process.platform === 'win32') {
     const bases = [process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs'),
       path.join(home, 'AppData', 'Local', 'Programs')].filter(Boolean);
     for (const b of bases) {
-      for (const app of ['WorkBuddy', 'Tencent CodeBuddy']) c.push(path.join(b, app, app + '.exe'));
+      for (const app of ['WorkBuddy', 'Tencent CodeBuddy']) {
+        const root = path.join(b, app);
+        if (!fs.existsSync(root)) continue;
+        const vExe = findVersionedExe(root);
+        if (vExe) return vExe;
+        for (const en of ['WorkBuddy-app.exe', app + '.exe']) {
+          const p = path.join(root, en);
+          if (fs.existsSync(p)) return p;
+        }
+      }
     }
-  } else if (process.platform === 'darwin') {
+    return null;
+  }
+  const c = [];
+  if (process.platform === 'darwin') {
     for (const app of ['WorkBuddy', 'Tencent CodeBuddy']) {
       c.push('/Applications/' + app + '.app/Contents/MacOS/' + app);
       c.push(path.join(home, 'Applications', app + '.app', 'Contents', 'MacOS', app));
     }
   } else {
-    c.push('/opt/WorkBuddy/workbuddy');
+    c.push('/opt/WorkBuddy/workbuddy', '/opt/workbuddy/workbuddy');
     c.push(path.join(home, '.config', 'WorkBuddy', 'workbuddy'));
   }
   return c.find(p => p && fs.existsSync(p)) || null;

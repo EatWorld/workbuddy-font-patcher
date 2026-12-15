@@ -6,13 +6,13 @@
 
 ## 原理
 
-WorkBuddy 是基于 Electron 的桌面应用，界面字体和配色硬编码在安装目录的 `app.asar` 文件里（CSS 变量的字体栈 + 设计 token）。**新版 WorkBuddy（5.5.x）在 `WorkBuddy.exe` 里又开启了 Electron 的 `EnableEmbeddedAsarIntegrityValidation`**，改 `app.asar` 直接拒绝启动。本工具：
+WorkBuddy 是基于 Electron 的桌面应用，界面字体和配色硬编码在安装目录的 `app.asar` 与 `app.asar.unpacked` 文件里（CSS 变量的字体栈 + 设计 token）。新版 WorkBuddy（5.13+）采用多版本目录结构（`versions/<版本号>/WorkBuddy-app.exe`），开启了 Electron 的 `EnableEmbeddedAsarIntegrityValidation`，并对 `renderer/` 下的 packed 与 unpacked 资源全部做了 SHA256 完整性校验。本工具（v5.0）：
 
-1. **关掉校验开关**：改 `WorkBuddy.exe` 里 1 个字节（改前自动备份 exe）；
-2. 解析 `app.asar`（自包含解析逻辑，**零第三方依赖**，只要电脑有 Node.js 就能跑）；
-3. **字体**：把你指定的字体名加进界面字体栈的最前面；
-4. **配色**：在设计 token 主文件末尾追加一段 light 主题的变量覆盖；
-5. 重新打包，自动备份原文件。
+1. **自动定位激活版本**：读取 `activation.record` 找到当前激活的 `versions/<ver>/` 目录（同时向下兼容老版本平铺目录）；
+2. **关掉校验开关**：改 `WorkBuddy-app.exe`（旧版 `WorkBuddy.exe`）里 1 个字节（改前自动备份 exe，带版本过期检测）；
+3. **混合资源统一处理**：零第三方依赖解析 `app.asar` + `app.asar.unpacked`——把你指定的字体名加进界面字体栈（含 `--wb-font-family` / `--default-font-family` / `--vscode-font-family`）最前面，在设计 token 主文件末尾追加 Claude 暖色变量覆盖，并**同步重算所有修改过的 packed 与 unpacked 条目的 SHA256 `integrity` 与 `size` 写回 `app.asar` header**；
+4. **同步安装清单**：自动刷新 `resources/install-manifest.json` 中 exe 与 `app.asar` 的哈希与大小（改前备份），防止自检/修复程序误判损坏而自动还原；
+5. **一键总还原**：随时把 `app.asar`、`app.asar.unpacked`、`WorkBuddy-app.exe`、`install-manifest.json` 全部恢复成官方原版。
 
 **只改「界面 UI 字体」**，代码区/等宽字体不受影响（代码保持等宽，不会变楷体）。
 
@@ -128,13 +128,12 @@ node font-resolver.js 仓耳      # 或双击工具箱选 [5]
 
 ## 注意事项
 
-- ⚠️ **WorkBuddy 5.8.3 及以上暂不支持改字体配色**（资源带 SHA1 完整性校验，改了会白屏）。
-  请用官方「设置 → 个性化 / 外观」。脚本在该版本下只提供体检/还原。
-- **改完需要重启 WorkBuddy 才生效。** 老版本（≤5.8.2）资源在 asar 内，必须完全退出 WorkBuddy 再运行。
-- **WorkBuddy 升级更新后，字体、配色、校验开关都会被官方恢复原样**——这是官方程序决定的，本工具没法提前预防。
-- 脚本会自动备份原文件（`app.asar.backup` + `WorkBuddy.exe.backup`）。
+- **已全面适配 WorkBuddy 5.13+（v5.0 起）**：支持新版多版本安装目录（`versions/<ver>/WorkBuddy-app.exe`）、混合 packed/unpacked 资源的 SHA256 完整性重算以及 `install-manifest.json` 哈希同步，也向下兼容 5.8.x / 5.5.x 等老版本。
+- **动手前必须先完全退出 WorkBuddy**（右下角托盘图标右键 → 退出，不是关窗口），改完再重新打开生效。
+- **WorkBuddy 升级更新后，字体、配色、校验开关都会被官方恢复原样**——升级后双击 `wb-toolbox.bat` 选 `[2]` 即可一键恢复。
+- 脚本会自动备份原文件（`app.asar.backup` + `.wb-patch-backup/unpacked/` + `WorkBuddy-app.exe.backup` + `install-manifest.json.backup`）。
 - 重复运行不会把字体名叠加（自动以原始备份为基底重新生成）。
-- 只测过 **Windows**。macOS 的安装路径已内置探测，但 bat 入口未做跨平台，建议 macOS 用户走命令行。
+- 只测过 **Windows**。macOS / Linux 的安装路径已内置探测，但 bat 入口未做跨平台，建议走命令行。
 
 ## 升级后失效了怎么办
 
@@ -179,7 +178,15 @@ node tools/fuse-check.js   # 探测 exe 的 fuse 校验开关状态
 
 ## 更新日志
 
-### v4.1（重要安全修正，请优先看这条）
+### v5.0（全面适配 WorkBuddy 5.13+，彻底解决解包白屏问题）
+
+- **适配新版多版本安装布局**：WorkBuddy 5.13+ 将核心程序迁至 `versions/<版本号>/WorkBuddy-app.exe` 与 `versions/<版本号>/resources/app.asar`。主脚本、`workbuddy-fuse-tool.js`、`tools/asar-probe.js`、`tools/fuse-check.js` 全部升级：自动读取 `activation.record` 识别当前激活版本，并向下兼容老版本平铺目录。
+- **彻底解决 v4.0/v4.1 的解包白屏问题**：WorkBuddy 5.13.1 采用 packed + unpacked 混合结构（如 195 个 packed + 15 个 unpacked UI 样式，其中 `tokens-*.css` 为 unpacked），且全部条目在 `app.asar` header 中带 SHA256 `integrity` 校验。v5.0 统一处理两类资源——修改 unpacked 磁盘文件的同时，重算其 SHA256 `integrity` 与 `size` 写回 `app.asar` header，并自动关闭 `WorkBuddy-app.exe` 的 `EnableEmbeddedAsarIntegrityValidation` fuse 开关。
+- **自动同步 `install-manifest.json`**：改完后自动备份并刷新 manifest 中 `WorkBuddy-app.exe` 与 `resources/app.asar` 的 `sha256` 和 `size`，防止自检/修复程序误判损坏并自动还原。
+- **字体规则增强**：显式加入 `--wb-font-family` 变量匹配，完整覆盖新版设计 token 字体栈。
+- **总还原增强**：`restore` 一次性还原 `app.asar`、`app.asar.unpacked`、`WorkBuddy-app.exe`、`install-manifest.json`，并修正 exe 备份过期判断（排除仅 fuse 1 字节差异的误报）。
+
+### v4.1（历史记录，已在 v5.0 彻底解决）
 
 **v4.0 的「解包模式」已被实测证伪：会白屏，不要用。**
 

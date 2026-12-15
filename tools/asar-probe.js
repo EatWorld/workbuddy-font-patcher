@@ -24,26 +24,73 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-// ---------- 自动探测 app.asar ----------
+// ---------- 自动探测 app.asar（兼容新版 versions/<ver>/ 结构）----------
+function compareSemver(a, b) {
+  const pa = String(a).split(/[^0-9]+/).filter(Boolean).map(Number);
+  const pb = String(b).split(/[^0-9]+/).filter(Boolean).map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0, db = pb[i] || 0;
+    if (da !== db) return db - da;
+  }
+  return String(b).localeCompare(String(a));
+}
+
+function findVersionedAsar(installRoot) {
+  const versionsDir = path.join(installRoot, 'versions');
+  if (!fs.existsSync(versionsDir)) return null;
+  const actFile = path.join(installRoot, 'activation.record');
+  if (fs.existsSync(actFile)) {
+    try {
+      const lines = fs.readFileSync(actFile, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      for (const line of lines) {
+        if (/^\d+\.\d+\.\d+/.test(line)) {
+          const p = path.join(versionsDir, line, 'resources', 'app.asar');
+          if (fs.existsSync(p)) return p;
+        }
+      }
+    } catch (e) { /* ignore */ }
+  }
+  try {
+    const dirs = fs.readdirSync(versionsDir, { withFileTypes: true })
+      .filter(d => d.isDirectory()).map(d => d.name).sort(compareSemver);
+    for (const d of dirs) {
+      const p = path.join(versionsDir, d, 'resources', 'app.asar');
+      if (fs.existsSync(p)) return p;
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
 function findAppAsar() {
-  const c = [];
   const home = os.homedir();
   if (process.platform === 'win32') {
+    const roots = [];
     if (process.env.LOCALAPPDATA) {
       for (const app of ['WorkBuddy', 'Tencent CodeBuddy']) {
-        c.push(path.join(process.env.LOCALAPPDATA, 'Programs', app, 'resources', 'app.asar'));
+        roots.push(path.join(process.env.LOCALAPPDATA, 'Programs', app));
       }
     }
     for (const app of ['WorkBuddy', 'Tencent CodeBuddy']) {
-      c.push(path.join(home, 'AppData', 'Local', 'Programs', app, 'resources', 'app.asar'));
+      roots.push(path.join(home, 'AppData', 'Local', 'Programs', app));
     }
-  } else if (process.platform === 'darwin') {
+    for (const root of roots) {
+      if (!fs.existsSync(root)) continue;
+      const vAsar = findVersionedAsar(root);
+      if (vAsar) return vAsar;
+      const flat = path.join(root, 'resources', 'app.asar');
+      if (fs.existsSync(flat)) return flat;
+    }
+    return null;
+  }
+  const c = [];
+  if (process.platform === 'darwin') {
     for (const app of ['WorkBuddy', 'Tencent CodeBuddy']) {
       c.push('/Applications/' + app + '.app/Contents/Resources/app.asar');
       c.push(path.join(home, 'Applications', app + '.app', 'Contents', 'Resources', 'app.asar'));
     }
   } else {
-    c.push('/opt/WorkBuddy/resources/app.asar');
+    c.push('/opt/WorkBuddy/resources/app.asar', '/opt/workbuddy/resources/app.asar');
     c.push(path.join(home, '.config', 'WorkBuddy', 'resources', 'app.asar'));
   }
   return c.find(p => p && fs.existsSync(p)) || null;
@@ -93,12 +140,19 @@ console.log(''.padEnd(64, '='));
 
 const h = openAsar(target);
 const entries = listEntries(h);
+const unpackedRoot = path.join(path.dirname(target), 'app.asar.unpacked');
 const cache = {};
 const gc = fp => {
   if (!(fp in cache)) {
     const e = entries.find(x => x.path === fp);
-    const b = e ? readEntry(h, e.node) : null;
-    cache[fp] = b ? b.toString('utf8') : '';
+    if (!e) { cache[fp] = ''; return ''; }
+    if (e.node.unpacked) {
+      const p = path.join(unpackedRoot, ...fp.split('/'));
+      cache[fp] = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+    } else {
+      const b = readEntry(h, e.node);
+      cache[fp] = b ? b.toString('utf8') : '';
+    }
   }
   return cache[fp];
 };
@@ -130,7 +184,7 @@ if (tokenFiles.length) {
 console.log('\n【3】字体变量定义位置');
 for (const e of uiFiles) {
   const s = gc(e.path);
-  for (const m of s.match(/--(?:default|vscode)-font-family\s*:\s*[^;}]{0,110}/g) || []) {
+  for (const m of s.match(/--(?:default|vscode|wb)-font-family\s*:\s*[^;}]{0,110}/g) || []) {
     console.log('  ★ ' + e.path);
     console.log('      ' + m.trim());
   }
@@ -177,7 +231,11 @@ console.log('  备份文件: ' + (fs.existsSync(backup) ? '✅ 存在 (' + (fs.s
 // 检测 exe 的 fuse 开关 —— 这才是在新版上决定「改 asar 会不会导致打不开」的关键。
 // 千万不要靠 debug.log 来判断：完整性校验在日志系统初始化之前就拒绝启动，
 // 日志里看不到任何痕迹，据此判断会得出完全相反的结论。
-const exe = path.join(path.dirname(dir), process.platform === 'win32' ? 'WorkBuddy.exe' : 'WorkBuddy');
+const appRoot = path.dirname(dir);
+const exeCands = process.platform === 'win32'
+  ? ['WorkBuddy-app.exe', 'CodeBuddy-app.exe', 'WorkBuddy.exe', 'CodeBuddy.exe'].map(n => path.join(appRoot, n))
+  : [path.join(appRoot, 'WorkBuddy'), path.join(appRoot, 'workbuddy')];
+const exe = exeCands.find(p => fs.existsSync(p)) || exeCands[0];
 console.log('  exe 备份  : ' + (fs.existsSync(exe + '.backup') ? '✅ 存在' : '❌ 不存在'));
 if (fs.existsSync(exe)) {
   try {
